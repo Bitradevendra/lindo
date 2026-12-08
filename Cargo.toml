@@ -1,0 +1,63 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/exe2deb-core",
+    "crates/exe2deb-cli",
+    "crates/exe2deb-run",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Core, Error & Logging
+anyhow = "1.0"
+thiserror = "2.0"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+toml = "1.2"
+walkdir = "2.5"
+tempfile = "3.27"
+regex = "1.13"
+
+# CLI
+clap = { version = "4.6", features = ["derive"] }
+indicatif = "0.18"
+dialoguer = "0.12"
+
+# Binary / PE / Resource / XML / Icons / Shortcuts
+pelite = "0.10"
+goblin = "0.10"
+icoextract_rs = { version = "0.1.2", features = ["thumbnail"] }
+image = { version = "0.25", default-features = false, features = ["ico", "png", "bmp"] }
+quick-xml = "0.42"
+parselnk = "0.1.1"
+
+# Unpackers (M1 probes + M3 full extraction)
+nsis = "0.6.2"
+innospect = "0.3.0"
+msi = "0.11.1"
+cfb = "0.16.0"
+cab = "0.6.0"
+sevenz-rust2 = "0.27.0"
+asar = "0.3.0"
+zip = "9.9"
+
+# Compression, Archive, Hashing (M1 hashing + M2/M3 packaging)
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+bzip2 = "0.6"
+xz2 = { version = "0.1.7", features = ["static"] }
+zstd = "0.14"
+ar = "0.9"
+tar = "0.4"
+md-5 = "0.11"
+sha2 = "0.11"
+hex = "0.4"
+
+# HTTP (NativeAppIndex updates)
+ureq = "3.5"
