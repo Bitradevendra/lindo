@@ -513,15 +513,21 @@ fn try_ciopfs_overlay(layout: &PrefixLayout) -> Result<FuseMountOutcome> {
     // ciopfs needs a dedicated backing directory (separate from overlayfs upper/work)
     // This directory holds the actual files; ciopfs presents a case-insensitive view at merged_dir
     let ciopfs_backing = layout.app_root.join("ciopfs_backing");
-    std::fs::create_dir_all(&ciopfs_backing)?;
+    
+    // Check if already initialized (persistent across launches)
+    let already_initialized = ciopfs_backing.join("drive_c").is_dir();
 
     if is_mountpoint(&layout.merged_dir) {
         return Ok(FuseMountOutcome::AlreadyMounted);
     }
 
-    // Initialize backing dir with base_dir contents (read-only base)
-    if layout.base_dir.is_dir() {
-        copy_dir_no_symlinks(&layout.base_dir, &ciopfs_backing)?;
+    // Initialize backing dir with base_dir contents ONLY on first mount
+    // Don't copy mutable Wine registry hives (system.reg, user.reg, userdef.reg) from base_dir
+    if !already_initialized {
+        std::fs::create_dir_all(&ciopfs_backing)?;
+        if layout.base_dir.is_dir() {
+            copy_dir_no_symlinks_filtered(&layout.base_dir, &ciopfs_backing)?;
+        }
     }
 
     let out = Command::new(&ciopfs_bin)
@@ -535,6 +541,44 @@ fn try_ciopfs_overlay(layout: &PrefixLayout) -> Result<FuseMountOutcome> {
     } else {
         Ok(FuseMountOutcome::Unavailable)
     }
+}
+
+/// Copy directory tree without following symlinks, skipping mutable Wine registry hives
+fn copy_dir_no_symlinks_filtered(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in WalkDir::new(src).follow_links(false) {
+        let entry = entry?;
+        if entry.file_type().is_symlink() {
+            continue;
+        }
+        let Ok(rel) = entry.path().strip_prefix(src) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        
+        // Skip mutable Wine registry hives and user data directories
+        let rel_str = rel.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+        if rel_str == "system.reg" 
+            || rel_str == "user.reg" 
+            || rel_str == "userdef.reg"
+            || rel_str == ".update-timestamp"
+            || rel_str.starts_with("drive_c/users/") {
+            continue;
+        }
+        
+        let target = dst.join(rel);
+        if entry.file_type().is_dir() {
+            std::fs::create_dir_all(&target)?;
+        } else if entry.file_type().is_file() {
+            if let Some(p) = target.parent() {
+                std::fs::create_dir_all(p)?;
+            }
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn probe_reflink_support(dir: &Path) -> bool {
@@ -1000,7 +1044,7 @@ pub fn prepare_prefix(
             m.strategy = strategy;
             m.slot = slot.to_string();
             m.casefold_strategy = casefold_strategy;
-            m.mounted_by_runner = if strategy == OverlayStrategy::FuseOverlayFs {
+            m.mounted_by_runner = if strategy == OverlayStrategy::FuseOverlayFs || strategy == OverlayStrategy::CiopfsOverlay {
                 m.mounted_by_runner || mounted_now
             } else {
                 false
@@ -1022,6 +1066,12 @@ pub fn prepare_prefix(
             }
         }
     };
+
+    // Ensure mounted_by_runner is tracked for CiopfsOverlay too
+    let mut meta = meta;
+    if strategy == OverlayStrategy::CiopfsOverlay {
+        meta.mounted_by_runner = mounted_now;
+    }
     meta.save(&layout.meta_path)?;
 
     Ok(PreparedPrefix {

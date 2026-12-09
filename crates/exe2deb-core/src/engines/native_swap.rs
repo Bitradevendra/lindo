@@ -547,17 +547,50 @@ fn extract_dotnet_payload(
 ) -> Result<ExtractedBundleFiles> {
     let mut extracted: Vec<(String, Vec<u8>)> = Vec::new();
 
-    // Validate bundle_major bounds (known versions: 1-8 as of .NET 8)
-    if bundle_major == 0 || bundle_major > 20 {
-        return Err(Exe2DebError::Unpack {
-            backend: "native-dotnet".to_string(),
-            detail: format!("invalid .NET bundle major version {bundle_major} (expected 1-20)"),
-        });
-    }
+    // Handle non-bundled apphost stubs (bundle_major == 0)
+    // These are .NET 6/8+ apps that use a small apphost exe + sibling .runtimeconfig.json/.deps.json
+    if bundle_major == 0 {
+        if let Some(parent) = entrypoint_path.parent() {
+            for entry in WalkDir::new(parent).follow_links(false) {
+                let entry = entry.map_err(|e| Exe2DebError::Unpack {
+                    backend: "native-dotnet".to_string(),
+                    detail: format!("failed walking '{}': {e}", parent.display()),
+                })?;
+                if entry.file_type().is_symlink() || !entry.file_type().is_file() {
+                    continue;
+                }
+                let p = entry.path();
+                let Ok(rel) = p.strip_prefix(parent) else {
+                    continue;
+                };
+                let Some(clean_rel) = sanitize_rel_path(&rel.to_string_lossy()) else {
+                    continue;
+                };
+                let rel_fwd = clean_rel.to_string_lossy().replace('\\', "/");
+                let lower = rel_fwd.to_ascii_lowercase();
+                if lower.starts_with("runtimes/win") || lower.ends_with(".exe") {
+                    continue;
+                }
+                if lower.ends_with(".dll")
+                    || lower.ends_with(".runtimeconfig.json")
+                    || lower.ends_with(".deps.json")
+                    || lower.ends_with(".json")
+                {
+                    let data = std::fs::read(p).map_err(|e| Exe2DebError::io_path(p, e))?;
+                    extracted.push((rel_fwd, data));
+                }
+            }
+        }
+    } else if bundle_major > 0 {
+        // Validate bundle_major bounds for bundled single-file apps (known versions: 1-8 as of .NET 8)
+        if bundle_major > 20 {
+            return Err(Exe2DebError::Unpack {
+                backend: "native-dotnet".to_string(),
+                detail: format!("invalid .NET bundle major version {bundle_major} (expected 1-20)"),
+            });
+        }
 
-    if bundle_major > 0 {
-        let bytes =
-            std::fs::read(entrypoint_path).map_err(|e| Exe2DebError::io_path(entrypoint_path, e))?;
+        let bytes = std::fs::read(entrypoint_path).map_err(|e| Exe2DebError::io_path(entrypoint_path, e))?;
         let sig_pos = bytes
             .windows(DOTNET_BUNDLE_SIG.len())
             .rposition(|w| w == DOTNET_BUNDLE_SIG)

@@ -735,6 +735,8 @@ pub fn build_and_maybe_execute(
         roots,
     )?;
 
+    let needs_wine_prefix = matches!(manifest.engine, EngineKind::WineOverlay | EngineKind::Otvdm);
+    
     let mut prepared: Option<PreparedPrefix> = None;
     let (overlay_strategy, casefold_strategy, machine_guid, pool) = if opts.dry_run {
         let strat = predict_overlay_strategy(&layout);
@@ -753,7 +755,7 @@ pub fn build_and_maybe_execute(
             "00000000-0000-4000-8000-000000000000".to_string(),
             pool,
         )
-    } else {
+    } else if needs_wine_prefix {
         let prep = prepare_prefix(
             &manifest.package.name,
             &runtime.slot_name,
@@ -766,6 +768,24 @@ pub fn build_and_maybe_execute(
         let pool = prep.pool.clone();
         prepared = Some(prep);
         (strat, cf, guid, pool)
+    } else {
+        // Non-Wine engines don't need a Wine prefix
+        let pool_root = roots.cache_root.join("pool");
+        let pool = crate::prefix::PoolPaths {
+            dxvk_cache: pool_root.join("dxvk_cache"),
+            mono: pool_root.join("mono"),
+            gecko: pool_root.join("gecko"),
+            fonts: pool_root.join("fonts"),
+            root: pool_root,
+        };
+        let strat = predict_overlay_strategy(&layout);
+        let cf = detect_casefold_strategy(&layout.merged_dir);
+        (
+            strat,
+            cf,
+            "00000000-0000-4000-8000-000000000000".to_string(),
+            pool,
+        )
     };
 
     if matches!(
@@ -816,13 +836,22 @@ pub fn build_and_maybe_execute(
             .iter()
             .map(|s| parse_com_port_spec(s))
             .collect::<Result<Vec<_>>>()?
-    } else {
+    } else if needs_wine_prefix {
         wire_com_ports(&layout.merged_dir, &manifest.execution.com_ports)?
+    } else {
+        vec![]
     };
 
-    let working_dir = resolve_working_dir(manifest, manifest_path, &layout.merged_dir)?;
+    // For Wine engines, use Wine prefix as base; for native engines, use app_root (package contents)
+    let prefix_for_resolution = if needs_wine_prefix {
+        &layout.merged_dir
+    } else {
+        app_root
+    };
+
+    let working_dir = resolve_working_dir(manifest, manifest_path, prefix_for_resolution)?;
     let (entrypoint, wine_entrypoint) =
-        resolve_entrypoint(manifest, manifest_path, &layout.merged_dir)?;
+        resolve_entrypoint(manifest, manifest_path, prefix_for_resolution)?;
 
     let mut raw_combined_args = manifest.execution.args.clone();
     raw_combined_args.extend(opts.extra_args.iter().cloned());

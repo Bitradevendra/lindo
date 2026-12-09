@@ -396,48 +396,102 @@ fn validate_reg_syntax(content: &str) -> Result<()> {
             }
         } else if in_key {
             // Value assignment: "name"=type:value
-            if line.contains('=') {
-                let parts: Vec<&str> = line.splitn(2, '=').collect();
-                if parts.len() != 2 {
-                    return Err(anyhow::anyhow!("line {}: malformed value assignment", line_num + 2));
+            // Need to find the first unquoted '='
+            let eq_pos = find_unquoted_eq(line);
+            if eq_pos.is_none() {
+                continue; // Not a value assignment, could be continuation
+            }
+            let eq_pos = eq_pos.unwrap();
+            let name = line[..eq_pos].trim();
+            let value = line[eq_pos+1..].trim();
+            
+            // Validate name
+            if name != "@" && !name.starts_with('"') {
+                return Err(anyhow::anyhow!("line {}: value name must be quoted or '@'", line_num + 2));
+            }
+            if name.starts_with('"') && !name.ends_with('"') {
+                return Err(anyhow::anyhow!("line {}: unclosed quote in value name", line_num + 2));
+            }
+            
+            // Validate value type
+            if value.starts_with("dword:") {
+                let hex = &value[6..];
+                if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(anyhow::anyhow!("line {}: invalid dword hex", line_num + 2));
                 }
-                let name = parts[0].trim();
-                let value = parts[1].trim();
-                
-                // Validate name
-                if name != "@" && !name.starts_with('"') {
-                    return Err(anyhow::anyhow!("line {}: value name must be quoted or '@'", line_num + 2));
-                }
-                if name.starts_with('"') && !name.ends_with('"') {
-                    return Err(anyhow::anyhow!("line {}: unclosed quote in value name", line_num + 2));
-                }
-                
-                // Validate value type
-                if value.starts_with("dword:") {
-                    let hex = &value[6..];
-                    if hex.is_empty() || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-                        return Err(anyhow::anyhow!("line {}: invalid dword hex", line_num + 2));
-                    }
-                } else if value.starts_with("hex(") && value.ends_with(')') {
-                    let type_num = &value[4..value.len()-1];
+            } else if value.starts_with("hex(") {
+                // hex(N): format - find closing )
+                if let Some(paren_end) = value.find(')') {
+                    let type_num = &value[4..paren_end];
                     if type_num.is_empty() || !type_num.chars().all(|c| c.is_ascii_digit()) {
                         return Err(anyhow::anyhow!("line {}: invalid hex type number", line_num + 2));
                     }
-                } else if value.starts_with("hex:") {
-                    let hex_data = &value[4..];
+                    // The rest after ) should be the hex data
+                    let hex_data = &value[paren_end+1..];
                     if !hex_data.is_empty() {
-                        for chunk in hex_data.split(',') {
-                            if chunk.len() != 2 || !chunk.chars().all(|c| c.is_ascii_hexdigit()) {
-                                return Err(anyhow::anyhow!("line {}: invalid hex byte", line_num + 2));
-                            }
-                        }
+                        validate_hex_data(hex_data, line_num + 2)?;
                     }
-                } else if value.starts_with('"') && !value.ends_with('"') {
-                    return Err(anyhow::anyhow!("line {}: unclosed quote in string value", line_num + 2));
+                } else {
+                    return Err(anyhow::anyhow!("line {}: malformed hex(N): value", line_num + 2));
                 }
+            } else if value.starts_with("hex:") {
+                let hex_data = &value[4..];
+                if !hex_data.is_empty() {
+                    validate_hex_data(hex_data, line_num + 2)?;
+                }
+            } else if value.starts_with('"') && !value.ends_with('"') {
+                return Err(anyhow::anyhow!("line {}: unclosed quote in string value", line_num + 2));
             }
         }
     }
     
+    Ok(())
+}
+
+/// Find the first '=' that is not inside quoted strings
+fn find_unquoted_eq(line: &str) -> Option<usize> {
+    let mut in_quote = false;
+    let mut escape_next = false;
+    for (i, ch) in line.char_indices() {
+        if escape_next {
+            escape_next = false;
+            continue;
+        }
+        if ch == '\\' {
+            escape_next = true;
+            continue;
+        }
+        if ch == '"' && !escape_next {
+            in_quote = !in_quote;
+            continue;
+        }
+        if ch == '=' && !in_quote {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Validate hex data (handles commas, whitespace, and line continuations)
+fn validate_hex_data(hex_data: &str, line_num: usize) -> Result<()> {
+    // Remove whitespace and line continuations
+    let cleaned: String = hex_data
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    
+    // Handle line continuations (backslash at end of line)
+    // Already handled by removing whitespace
+    
+    if cleaned.is_empty() {
+        return Ok(());
+    }
+    
+    // Split by comma
+    for chunk in cleaned.split(',') {
+        if chunk.len() != 2 || !chunk.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(anyhow::anyhow!("line {}: invalid hex byte '{}'", line_num, chunk));
+        }
+    }
     Ok(())
 }

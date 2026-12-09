@@ -561,48 +561,86 @@ fn probe_wsl_exe2deb_run(expected_arch: &str) -> Option<PathBuf> {
 }
 
 /// Validate that the exe2deb-run binary version matches the expected version.
-/// Skips validation if binary cannot be executed on current architecture (e.g., cross-compiled).
+/// Skips validation if binary cannot be executed on current architecture (e.g., cross-compiled, Windows host).
 fn validate_run_binary_version(bin_path: &Path, expected_version: &str) -> Result<()> {
-    let output = Command::new(bin_path)
-        .arg("--version")
-        .output();
+    // First, check if we're on a compatible platform to execute the binary
+    #[cfg(not(target_os = "linux"))]
+    {
+        eprintln!("warning: exe2deb-run binary '{}' cannot be executed on non-Linux host (current: {}), skipping version check", 
+            bin_path.display(), std::env::consts::OS);
+        return Ok(());
+    }
     
-    match output {
-        Ok(output) if output.status.success() => {
-            let version_output = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            // Expected format: "exe2deb-run X.Y.Z" or "X.Y.Z"
-            let run_version = version_output
-                .strip_prefix("exe2deb-run ")
-                .unwrap_or(&version_output)
-                .trim();
-            
-            if run_version != expected_version {
-                bail!(
-                    "exe2deb-run binary version mismatch: binary reports '{}', expected '{}'. Rebuild exe2deb-run with matching version.",
-                    run_version,
-                    expected_version
-                );
+    #[cfg(target_os = "linux")]
+    {
+        // On Linux, check if the binary architecture matches the host
+        use std::fs::File;
+        use std::io::Read;
+        let mut file = match File::open(bin_path) {
+            Ok(f) => f,
+            Err(_) => {
+                eprintln!("warning: exe2deb-run binary '{}' cannot be opened, skipping version check", bin_path.display());
+                return Ok(());
             }
-            Ok(())
+        };
+        let mut hdr = [0u8; 20];
+        let _ = file.read(&mut hdr);
+        if hdr.len() >= 20 && &hdr[0..4] == b"\x7fELF" {
+            let ei_class = hdr[4];
+            let e_machine = u16::from_le_bytes([hdr[18], hdr[19]]);
+            let binary_arch = match (ei_class, e_machine) {
+                (2, 62) => "amd64",
+                (2, 183) => "arm64",
+                (1, 3) => "i386",
+                (1, 40) => "armhf",
+                _ => "unknown",
+            };
+            let host_arch = std::env::consts::ARCH;
+            if binary_arch != "unknown" && binary_arch != host_arch {
+                eprintln!("warning: exe2deb-run binary '{}' is for {} but host is {}, skipping version check (cross-compiled)", 
+                    bin_path.display(), binary_arch, host_arch);
+                return Ok(());
+            }
         }
-        Ok(output) => {
-            // Binary executed but failed - check stderr for exec format error
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("Exec format error") || stderr.contains("exec format error") {
-                // Cross-compiled binary, skip version check with warning
-                eprintln!("warning: exe2deb-run binary '{}' appears to be cross-compiled (cannot execute on this architecture), skipping version check", bin_path.display());
+        
+        // Try to execute the binary for version check
+        let output = Command::new(bin_path)
+            .arg("--version")
+            .output();
+        
+        match output {
+            Ok(output) if output.status.success() => {
+                let version_output = String::from_utf8_lossy(&output.stdout).trim().to_string();
+                let run_version = version_output
+                    .strip_prefix("exe2deb-run ")
+                    .unwrap_or(&version_output)
+                    .trim();
+                
+                if run_version != expected_version {
+                    bail!(
+                        "exe2deb-run binary version mismatch: binary reports '{}', expected '{}'. Rebuild exe2deb-run with matching version.",
+                        run_version,
+                        expected_version
+                    );
+                }
                 Ok(())
-            } else {
-                bail!("exe2deb-run binary '{}' failed to report version: {}", bin_path.display(), stderr.trim());
             }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            // Likely cross-compiled binary (Exec format error manifests as EACCES on some systems)
-            eprintln!("warning: exe2deb-run binary '{}' cannot be executed (likely cross-compiled), skipping version check", bin_path.display());
-            Ok(())
-        }
-        Err(e) => {
-            Err(e).with_context(|| format!("failed to run '{} --version'", bin_path.display()))
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                if stderr.contains("Exec format error") || stderr.contains("exec format error") {
+                    eprintln!("warning: exe2deb-run binary '{}' appears to be cross-compiled (Exec format error), skipping version check", bin_path.display());
+                    Ok(())
+                } else {
+                    bail!("exe2deb-run binary '{}' failed to report version: {}", bin_path.display(), stderr.trim());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                eprintln!("warning: exe2deb-run binary '{}' cannot be executed (PermissionDenied - likely cross-compiled), skipping version check", bin_path.display());
+                Ok(())
+            }
+            Err(e) => {
+                Err(e).with_context(|| format!("failed to run '{} --version'", bin_path.display()))
+            }
         }
     }
 }
